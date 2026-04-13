@@ -579,3 +579,203 @@ COMMENT ON TABLE orders IS '訂單生命週期管理，支援FIX協議對接';
 COMMENT ON TABLE accounting_entries IS '雙向記帳系統，符合會計準則';
 COMMENT ON TABLE risk_limits IS '多維度風險限額控制';
 COMMENT ON TABLE stress_test_results IS '壓力測試與情境分析結果';
+
+-- ========================================
+-- 10. 外部資料表 (External Data) - Data Pooling Agent 專用
+-- ========================================
+
+-- 外部新聞資料表
+CREATE TABLE external_news (
+    news_id BIGSERIAL PRIMARY KEY,
+    record_id VARCHAR(100) UNIQUE NOT NULL,
+    symbol VARCHAR(20),
+    title VARCHAR(500) NOT NULL,
+    content TEXT,
+    source VARCHAR(100) NOT NULL,
+    author VARCHAR(100),
+    source_url VARCHAR(500),
+    publish_time TIMESTAMPTZ NOT NULL,
+    received_time TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    sentiment_score DECIMAL(5,2),
+    priority VARCHAR(20) DEFAULT 'MEDIUM',
+    categories TEXT[],
+    tags TEXT[],
+    language VARCHAR(10) DEFAULT 'zh-TW',
+    status VARCHAR(20) DEFAULT 'PENDING',
+    metadata JSONB,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 公司公告資料表
+CREATE TABLE external_announcements (
+    announcement_id BIGSERIAL PRIMARY KEY,
+    record_id VARCHAR(100) UNIQUE NOT NULL,
+    symbol VARCHAR(20) NOT NULL,
+    title VARCHAR(500) NOT NULL,
+    content TEXT,
+    source VARCHAR(100) NOT NULL,
+    announcement_type VARCHAR(50) NOT NULL,
+    exchange_code VARCHAR(20),
+    document_url VARCHAR(500),
+    effective_date DATE,
+    regulatory_body VARCHAR(100),
+    publish_time TIMESTAMPTZ NOT NULL,
+    received_time TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    priority VARCHAR(20) DEFAULT 'HIGH',
+    status VARCHAR(20) DEFAULT 'PENDING',
+    metadata JSONB,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 市場情緒指標表
+CREATE TABLE market_sentiment (
+    sentiment_id BIGSERIAL PRIMARY KEY,
+    record_id VARCHAR(100) UNIQUE NOT NULL,
+    symbol VARCHAR(20),
+    title VARCHAR(500),
+    content TEXT,
+    source VARCHAR(100) NOT NULL,
+    sentiment_index DECIMAL(5,2),
+    fear_greed_index DECIMAL(5,2),
+    social_volume BIGINT,
+    news_sentiment DECIMAL(5,2),
+    analyst_sentiment DECIMAL(5,2),
+    retail_sentiment DECIMAL(5,2),
+    institutional_sentiment DECIMAL(5,2),
+    time_period VARCHAR(20) DEFAULT 'DAILY',
+    publish_time TIMESTAMPTZ NOT NULL,
+    received_time TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    priority VARCHAR(20) DEFAULT 'MEDIUM',
+    status VARCHAR(20) DEFAULT 'PENDING',
+    metadata JSONB,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 外部原始資料表 (保留原始資料)
+CREATE TABLE external_data_raw (
+    raw_id BIGSERIAL PRIMARY KEY,
+    record_id VARCHAR(100) UNIQUE NOT NULL,
+    data_type VARCHAR(50) NOT NULL,
+    source VARCHAR(100) NOT NULL,
+    raw_data JSONB NOT NULL,
+    received_time TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    processed BOOLEAN DEFAULT FALSE,
+    processing_status VARCHAR(20) DEFAULT 'PENDING',
+    error_message TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Data Pooling Agent 處理日誌
+CREATE TABLE data_pooling_logs (
+    log_id BIGSERIAL PRIMARY KEY,
+    collection_cycle_id VARCHAR(100),
+    data_type VARCHAR(50) NOT NULL,
+    source VARCHAR(100) NOT NULL,
+    records_collected INTEGER DEFAULT 0,
+    records_processed INTEGER DEFAULT 0,
+    records_stored INTEGER DEFAULT 0,
+    records_failed INTEGER DEFAULT 0,
+    start_time TIMESTAMPTZ NOT NULL,
+    end_time TIMESTAMPTZ,
+    status VARCHAR(20) DEFAULT 'RUNNING',
+    error_message TEXT,
+    metadata JSONB,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ========================================
+-- 外部資料表索引
+-- ========================================
+
+-- 新聞索引
+CREATE INDEX idx_external_news_symbol_time ON external_news(symbol, publish_time DESC);
+CREATE INDEX idx_external_news_source_time ON external_news(source, publish_time DESC);
+CREATE INDEX idx_external_news_sentiment ON external_news(sentiment_score);
+CREATE INDEX idx_external_news_status ON external_news(status);
+CREATE INDEX idx_external_news_categories ON external_news USING GIN(categories);
+
+-- 公告索引
+CREATE INDEX idx_external_announcements_symbol_time ON external_announcements(symbol, publish_time DESC);
+CREATE INDEX idx_external_announcements_type ON external_announcements(announcement_type);
+CREATE INDEX idx_external_announcements_status ON external_announcements(status);
+
+-- 情緒索引
+CREATE INDEX idx_market_sentiment_symbol_time ON market_sentiment(symbol, publish_time DESC);
+CREATE INDEX idx_market_sentiment_time_period ON market_sentiment(time_period, publish_time DESC);
+CREATE INDEX idx_market_sentiment_index ON market_sentiment(sentiment_index);
+
+-- 原始資料索引
+CREATE INDEX idx_external_data_raw_type_time ON external_data_raw(data_type, received_time DESC);
+CREATE INDEX idx_external_data_raw_processed ON external_data_raw(processed);
+
+-- 處理日誌索引
+CREATE INDEX idx_data_pooling_logs_cycle ON data_pooling_logs(collection_cycle_id);
+CREATE INDEX idx_data_pooling_logs_source_time ON data_pooling_logs(source, start_time DESC);
+
+-- ========================================
+-- 外部資料視圖
+-- ========================================
+
+-- 最新新聞彙總
+CREATE VIEW v_latest_news AS
+SELECT 
+    symbol,
+    COUNT(*) as news_count,
+    AVG(sentiment_score) as avg_sentiment,
+    MAX(publish_time) as latest_news_time
+FROM external_news
+WHERE status = 'COMPLETED'
+GROUP BY symbol;
+
+-- 最新公告彙總
+CREATE VIEW v_latest_announcements AS
+SELECT 
+    symbol,
+    announcement_type,
+    COUNT(*) as announcement_count,
+    MAX(publish_time) as latest_announcement_time
+FROM external_announcements
+WHERE status = 'COMPLETED'
+GROUP BY symbol, announcement_type;
+
+-- 市場情緒趨勢
+CREATE VIEW v_sentiment_trend AS
+SELECT 
+    symbol,
+    time_period,
+    DATE(publish_time) as sentiment_date,
+    AVG(sentiment_index) as avg_sentiment_index,
+    AVG(fear_greed_index) as avg_fear_greed,
+    AVG(analyst_sentiment) as avg_analyst_sentiment,
+    AVG(retail_sentiment) as avg_retail_sentiment
+FROM market_sentiment
+WHERE status = 'COMPLETED'
+GROUP BY symbol, time_period, DATE(publish_time);
+
+-- Data Pooling 統計
+CREATE VIEW v_data_pooling_stats AS
+SELECT 
+    DATE(start_time) as collection_date,
+    data_type,
+    source,
+    SUM(records_collected) as total_collected,
+    SUM(records_processed) as total_processed,
+    SUM(records_stored) as total_stored,
+    SUM(records_failed) as total_failed,
+    AVG(EXTRACT(EPOCH FROM (end_time - start_time))) as avg_processing_time_seconds
+FROM data_pooling_logs
+WHERE status = 'COMPLETED'
+GROUP BY DATE(start_time), data_type, source;
+
+-- ========================================
+-- 外部資料表註解
+-- ========================================
+COMMENT ON TABLE external_news IS '外部新聞資料，由 Data Pooling Agent 收集';
+COMMENT ON TABLE external_announcements IS '公司公告資料，由 Data Pooling Agent 收集';
+COMMENT ON TABLE market_sentiment IS '市場情緒指標，由 Data Pooling Agent 收集';
+COMMENT ON TABLE external_data_raw IS '外部原始資料保留表';
+COMMENT ON TABLE data_pooling_logs IS 'Data Pooling Agent 處理日誌';
+COMMENT ON VIEW v_latest_news IS '最新新聞彙總視圖';
+COMMENT ON VIEW v_latest_announcements IS '最新公告彙總視圖';
+COMMENT ON VIEW v_sentiment_trend IS '市場情緒趨勢視圖';
+COMMENT ON VIEW v_data_pooling_stats IS 'Data Pooling 統計視圖';
