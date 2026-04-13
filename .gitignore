@@ -1,4 +1,1 @@
-```
-# No build artifacts, dependencies, or temporary files detected in changes
-# Only schema file added, no ignores needed
-```
+(data_pooling_agent.py is a source file, trading_system_schema.sql is a source/config file - both are legitimate code files that should not be ignored)
